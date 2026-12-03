@@ -1,0 +1,34 @@
+services:
+  users:
+    build: ./users
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - users_data:/data
+  auth:
+    build: ./auth
+    ports:
+      - "127.0.0.1:8001:8001"
+    environment:
+      AUTH_EMAIL: "${AUTH_EMAIL:-demo@ejemplo.com}"
+      AUTH_PASSWORD: "${AUTH_PASSWORD:-Demo-12345}"
+    volumes:
+      - auth_data:/data
+  orders:
+    build: ./orders
+    ports:
+      - "127.0.0.1:8002:8002"
+    volumes:
+      - orders_data:/data
+  products:
+    build: ./products
+    ports:
+      - "127.0.0.1:8003:8003"
+    volumes:
+      - products_data:/data
+
+volumes:
+  users_data:
+  auth_data:
+  orders_data:
+  products_data:
