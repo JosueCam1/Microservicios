@@ -1,8 +1,8 @@
-FROM golang:1.24-bookworm AS build
+FROM golang:1.24-alpine AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
-COPY main.go .
+COPY main.go dynamo.go ./
 RUN CGO_ENABLED=0 go build -o /orders-api .
 
 FROM debian:bookworm-slim

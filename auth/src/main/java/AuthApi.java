@@ -24,14 +24,23 @@ import java.time.Instant;
 import java.util.Locale;
 import java.util.Map;
 
+import software.amazon.awssdk.core.exception.SdkException;
+
 public class AuthApi {
+    private static AuthDynamo authDynamo;
     private static final Gson JSON = new GsonBuilder().setStrictness(Strictness.STRICT).create();
     private static final int LIMITE_JSON = 16 * 1024;
     private static final Path RUTA_BASE = Path.of(System.getenv().getOrDefault("DB_PATH", "auth.db"));
 
     public static void main(String[] args) throws Exception {
-        Files.createDirectories(RUTA_BASE.toAbsolutePath().getParent());
-        inicializarBase();
+        String tabla = System.getenv("DYNAMODB_TABLE");
+        if (tabla == null || tabla.isBlank()) {
+            Files.createDirectories(RUTA_BASE.toAbsolutePath().getParent());
+            inicializarBase();
+        } else {
+            String correo = normalizarCorreo(System.getenv().getOrDefault("AUTH_EMAIL", "demo@ejemplo.com"));
+            authDynamo = new AuthDynamo(tabla, correo, System.getenv("AUTH_PASSWORD"));
+        }
         HttpServer servidor = HttpServer.create(new InetSocketAddress(8001), 0);
         servidor.createContext("/", AuthApi::atender);
         servidor.start();
@@ -98,7 +107,7 @@ public class AuthApi {
                 }
             } catch (JsonParseException error) {
                 responder(solicitud, 400, Map.of("error", "JSON inválido"));
-            } catch (SQLException | GeneralSecurityException error) {
+            } catch (SQLException | GeneralSecurityException | SdkException error) {
                 error.printStackTrace(System.err);
                 responder(solicitud, 500, Map.of("error", "Error interno"));
             }
@@ -106,8 +115,12 @@ public class AuthApi {
     }
 
     private static void salud(HttpExchange solicitud) throws IOException, SQLException {
-        try (var conexion = conectar(); var sql = conexion.createStatement()) {
-            sql.execute("SELECT 1 FROM intentos_login LIMIT 1");
+        if (authDynamo == null) {
+            try (var conexion = conectar(); var sql = conexion.createStatement()) {
+                sql.execute("SELECT 1 FROM intentos_login LIMIT 1");
+            }
+        } else {
+            authDynamo.salud();
         }
         responder(solicitud, 200, Map.of("estado", "ok"));
     }
@@ -127,7 +140,7 @@ public class AuthApi {
             responder(solicitud, 400, Map.of("error", "Indica correo y clave válidos"));
             return;
         }
-        boolean valido = validarYRegistrar(correo, clave);
+        boolean valido = authDynamo == null ? validarYRegistrar(correo, clave) : authDynamo.login(correo, clave);
         responder(solicitud, valido ? 200 : 401, Map.of(
             "valido", valido,
             "mensaje", valido ? "Credenciales válidas" : "Credenciales inválidas"
@@ -165,7 +178,7 @@ public class AuthApi {
     }
 
 
-    private static byte[] hashClave(String clave, byte[] sal) throws GeneralSecurityException {
+    static byte[] hashClave(String clave, byte[] sal) throws GeneralSecurityException {
         var parametros = new PBEKeySpec(clave.toCharArray(), sal, 600_000, 256);
         try {
             return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(parametros).getEncoded();

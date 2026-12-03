@@ -94,3 +94,33 @@ Invoke-RestMethod 'http://localhost:8002/pedidos'
 ```
 
 `docker compose down` conserva los volúmenes. La opción `-v` los elimina junto con los datos.
+
+
+## Ejecutar en AWS
+
+En local, cada API usa SQLite como antes. En Fargate, `DYNAMODB_TABLE` selecciona su tabla de DynamoDB. Cada tarea tiene un rol IAM limitado a esa tabla. La contraseña de demostración de Auth se genera en Secrets Manager y ECS la entrega al contenedor al arrancar.
+
+Abre AWS CloudShell en Ohio (`us-east-2`). Clona esta rama del proyecto y ejecuta desde el repositorio:
+
+~~~bash
+bash aws/desplegar.sh TU_IP_PUBLICA
+~~~
+
+El comando crea cuatro repositorios privados de ECR y las tablas. Después construye y sube las imágenes, inicia los cuatro servicios Fargate y muestra sus direcciones. Los servicios tienen una IP por tarea. El grupo de seguridad permite los puertos 8000 a 8003 desde tu IP y la IP de CloudShell. Puedes consultar las direcciones actuales con `bash aws/endpoints.sh`.
+
+### Demostrar el funcionamiento
+
+~~~bash
+bash aws/probar.sh
+~~~
+
+Graba la ejecución local de Docker Compose y luego el inventario de ECR, ECS, DynamoDB y CloudWatch en la consola. El script realiza las solicitudes y vuelve a consultar los datos una vez que ECS reemplaza las tareas. Usa `BORRAR_REGISTROS_DEMO=si bash aws/probar.sh` si quieres ejecutar también los DELETE al final de la prueba. Usa únicamente datos ficticios durante esta demostración por HTTP. La clave de Auth se pasa entre comandos sin imprimirla.
+
+### Retirar la infraestructura de la actividad
+
+Cuando termines de grabar y conservar la evidencia necesaria, borra la pila de la demostración. Esto elimina los cuatro servicios, sus tablas y sus imágenes. Comprueba el nombre y la región antes de ejecutar:
+
+~~~bash
+aws cloudformation delete-stack --stack-name microservicios-demo --region us-east-2
+aws cloudformation wait stack-delete-complete --stack-name microservicios-demo --region us-east-2
+~~~
