@@ -1,9 +1,16 @@
 package main
 
 import (
+	"context"
+
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/attributevalue"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"io"
 	"log"
 	"net/http"
@@ -31,11 +38,30 @@ type DatosPedido struct {
 	Cantidad   int   `json:"cantidad"`
 }
 
-type API struct{ base *sql.DB }
+type API struct {
+	base *sql.DB
+	aws  *pedidosDynamo
+}
 
 const campos = "id, usuario_id, producto_id, cantidad, estado, fecha"
 
 func main() {
+	api := API{}
+	if tabla := os.Getenv("DYNAMODB_TABLE"); tabla != "" {
+		configuracion, err := config.LoadDefaultConfig(context.Background())
+		if err != nil {
+			log.Fatal(err)
+		}
+		api.aws = &pedidosDynamo{cliente: dynamodb.NewFromConfig(configuracion), tabla: aws.String(tabla)}
+	} else {
+		api.base = abrirSQLite()
+		defer api.base.Close()
+	}
+
+	servir(api)
+}
+
+func abrirSQLite() *sql.DB {
 	rutaBase := os.Getenv("DB_PATH")
 	if rutaBase == "" {
 		rutaBase = "orders.db"
@@ -47,7 +73,6 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer base.Close()
 	base.SetMaxOpenConns(1)
 	if _, err := base.Exec(`
         CREATE TABLE IF NOT EXISTS pedidos (
@@ -62,7 +87,10 @@ func main() {
 		log.Fatal(err)
 	}
 
-	api := API{base: base}
+	return base
+}
+
+func servir(api API) {
 	rutas := http.NewServeMux()
 	rutas.HandleFunc("GET /health", api.salud)
 	rutas.HandleFunc("GET /pedidos", api.listar)
@@ -132,6 +160,15 @@ func responderPedido(respuesta http.ResponseWriter, codigo int, fila *sql.Row) {
 }
 
 func (api API) salud(respuesta http.ResponseWriter, solicitud *http.Request) {
+	if api.aws != nil {
+		_, err := api.aws.leer(solicitud.Context(), map[string]types.AttributeValue{"pk": &types.AttributeValueMemberS{Value: "contador"}})
+		if err != nil {
+			errorBase(respuesta, err)
+			return
+		}
+		jsonRespuesta(respuesta, 200, map[string]string{"estado": "ok"})
+		return
+	}
 	var total int
 	if err := api.base.QueryRowContext(solicitud.Context(), "SELECT COUNT(*) FROM pedidos").Scan(&total); err != nil {
 		errorBase(respuesta, err)
@@ -141,6 +178,15 @@ func (api API) salud(respuesta http.ResponseWriter, solicitud *http.Request) {
 }
 
 func (api API) listar(respuesta http.ResponseWriter, solicitud *http.Request) {
+	if api.aws != nil {
+		pedidos, err := api.aws.listar(solicitud.Context())
+		if err != nil {
+			errorBase(respuesta, err)
+			return
+		}
+		jsonRespuesta(respuesta, 200, pedidos)
+		return
+	}
 	filas, err := api.base.QueryContext(solicitud.Context(), "SELECT "+campos+" FROM pedidos ORDER BY id")
 	if err != nil {
 		errorBase(respuesta, err)
@@ -172,6 +218,18 @@ func (api API) crear(respuesta http.ResponseWriter, solicitud *http.Request) {
 		fallo(respuesta, 400, "Usuario, producto y cantidad deben ser enteros positivos")
 		return
 	}
+	if api.aws != nil {
+		pedido, err := api.aws.crear(solicitud.Context(), Pedido{
+			UsuarioID: datos.UsuarioID, ProductoID: datos.ProductoID, Cantidad: datos.Cantidad,
+			Estado: "pendiente", Fecha: time.Now().UTC().Format(time.RFC3339),
+		})
+		if err != nil {
+			errorBase(respuesta, err)
+			return
+		}
+		jsonRespuesta(respuesta, 201, pedido)
+		return
+	}
 	fila := api.base.QueryRowContext(solicitud.Context(), `
         INSERT INTO pedidos (usuario_id, producto_id, cantidad, estado, fecha)
         VALUES (?, ?, ?, 'pendiente', ?) RETURNING `+campos,
@@ -189,6 +247,22 @@ func (api API) pedidoPorID(respuesta http.ResponseWriter, solicitud *http.Reques
 	contexto := solicitud.Context()
 	switch solicitud.Method {
 	case http.MethodGet, http.MethodHead:
+		if api.aws != nil {
+			item, err := api.aws.leer(contexto, clavePedido(id))
+			if err == nil && item == nil {
+				err = sql.ErrNoRows
+			}
+			var pedido Pedido
+			if err == nil {
+				err = attributevalue.UnmarshalMap(item, &pedido)
+			}
+			if err != nil {
+				errorBase(respuesta, err)
+				return
+			}
+			jsonRespuesta(respuesta, 200, pedido)
+			return
+		}
 		fila := api.base.QueryRowContext(contexto, "SELECT "+campos+" FROM pedidos WHERE id = ?", id)
 		responderPedido(respuesta, 200, fila)
 	case http.MethodPatch:
@@ -201,6 +275,15 @@ func (api API) pedidoPorID(respuesta http.ResponseWriter, solicitud *http.Reques
 		estado := strings.ToLower(strings.TrimSpace(datos.Estado))
 		switch estado {
 		case "pendiente", "enviado", "entregado", "cancelado":
+			if api.aws != nil {
+				pedido, err := api.aws.actualizar(contexto, id, estado)
+				if err != nil {
+					errorBase(respuesta, err)
+					return
+				}
+				jsonRespuesta(respuesta, 200, pedido)
+				return
+			}
 			fila := api.base.QueryRowContext(contexto,
 				"UPDATE pedidos SET estado = ? WHERE id = ? RETURNING "+campos, estado, id)
 			responderPedido(respuesta, 200, fila)
@@ -208,6 +291,20 @@ func (api API) pedidoPorID(respuesta http.ResponseWriter, solicitud *http.Reques
 			fallo(respuesta, 400, "Estado válido: pendiente, enviado, entregado o cancelado")
 		}
 	case http.MethodDelete:
+		if api.aws != nil {
+			borrado, err := api.aws.cliente.DeleteItem(contexto, &dynamodb.DeleteItemInput{
+				TableName: api.aws.tabla, Key: clavePedido(id), ReturnValues: types.ReturnValueAllOld,
+			})
+			if err == nil && borrado.Attributes == nil {
+				err = sql.ErrNoRows
+			}
+			if err != nil {
+				errorBase(respuesta, err)
+				return
+			}
+			respuesta.WriteHeader(204)
+			return
+		}
 		var eliminado int64
 		err := api.base.QueryRowContext(contexto, "DELETE FROM pedidos WHERE id = ? RETURNING id", id).Scan(&eliminado)
 		if err != nil {

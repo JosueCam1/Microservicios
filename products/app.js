@@ -3,23 +3,32 @@ const { DatabaseSync } = require('node:sqlite');
 const { mkdirSync } = require('node:fs');
 const { dirname } = require('node:path');
 
-const rutaBase = process.env.DB_PATH || 'products.db';
-mkdirSync(dirname(rutaBase), { recursive: true });
-const base = new DatabaseSync(rutaBase);
-base.exec(`
-  CREATE TABLE IF NOT EXISTS productos (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    nombre TEXT NOT NULL,
-    precio REAL NOT NULL CHECK (precio >= 0),
-    descripcion TEXT NOT NULL,
-    stock INTEGER NOT NULL CHECK (stock >= 0)
-  )
-`);
+const productosDynamo = require('./dynamo');
+const tablaAws = process.env.DYNAMODB_TABLE;
+const productosAws = tablaAws ? productosDynamo(tablaAws) : null;
 
+function abrirSQLite() {
+  const rutaBase = process.env.DB_PATH || 'products.db';
+  mkdirSync(dirname(rutaBase), { recursive: true });
+  const base = new DatabaseSync(rutaBase);
+  base.exec(`
+    CREATE TABLE IF NOT EXISTS productos (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      nombre TEXT NOT NULL,
+      precio REAL NOT NULL CHECK (precio >= 0),
+      descripcion TEXT NOT NULL,
+      stock INTEGER NOT NULL CHECK (stock >= 0)
+    )
+  `);
+
+  return base;
+}
+
+const base = productosAws ? null : abrirSQLite();
 const app = express();
 app.use(express.json({ limit: '16kb' }));
 
-const buscar = base.prepare('SELECT * FROM productos WHERE id = ?');
+const buscar = base?.prepare('SELECT * FROM productos WHERE id = ?');
 
 function leerProducto(solicitud, respuesta, siguiente) {
   const { nombre, precio, descripcion = '', stock } = solicitud.body ?? {};
@@ -42,30 +51,39 @@ app.param('productoId', (solicitud, respuesta, siguiente, valor) => {
   siguiente();
 });
 
-app.get('/health', (solicitud, respuesta) => {
-  base.prepare('SELECT 1 FROM productos LIMIT 1').get();
+app.get('/health', async (solicitud, respuesta) => {
+  if (productosAws) await productosAws.salud();
+  else base.prepare('SELECT 1 FROM productos LIMIT 1').get();
   respuesta.json({ estado: 'ok' });
 });
 
-app.get('/productos', (solicitud, respuesta) => {
+app.get('/productos', async (solicitud, respuesta) => {
+  if (productosAws) return respuesta.json(await productosAws.listar());
   respuesta.json(base.prepare('SELECT * FROM productos ORDER BY id').all());
 });
 
-app.post('/productos', leerProducto, (solicitud, respuesta) => {
+app.post('/productos', leerProducto, async (solicitud, respuesta) => {
+  if (productosAws) return respuesta.status(201).json(await productosAws.crear(respuesta.locals.producto));
   const resultado = base.prepare(
     'INSERT INTO productos (nombre, precio, descripcion, stock) VALUES (?, ?, ?, ?)'
   ).run(...respuesta.locals.producto);
   respuesta.status(201).json(buscar.get(resultado.lastInsertRowid));
 });
 
-app.get('/productos/:productoId', (solicitud, respuesta) => {
-  const producto = buscar.get(respuesta.locals.productoId);
+app.get('/productos/:productoId', async (solicitud, respuesta) => {
+  const { productoId } = respuesta.locals;
+  const producto = productosAws ? await productosAws.buscar(productoId) : buscar.get(productoId);
   if (!producto) return respuesta.status(404).json({ error: 'Producto no encontrado' });
   respuesta.json(producto);
 });
 
-app.put('/productos/:productoId', leerProducto, (solicitud, respuesta) => {
+app.put('/productos/:productoId', leerProducto, async (solicitud, respuesta) => {
   const { producto, productoId } = respuesta.locals;
+  if (productosAws) {
+    const actualizado = await productosAws.actualizar(productoId, producto);
+    if (!actualizado) return respuesta.status(404).json({ error: 'Producto no encontrado' });
+    return respuesta.json(actualizado);
+  }
   const resultado = base.prepare(
     'UPDATE productos SET nombre = ?, precio = ?, descripcion = ?, stock = ? WHERE id = ?'
   ).run(...producto, productoId);
@@ -73,9 +91,11 @@ app.put('/productos/:productoId', leerProducto, (solicitud, respuesta) => {
   respuesta.json(buscar.get(productoId));
 });
 
-app.delete('/productos/:productoId', (solicitud, respuesta) => {
-  const resultado = base.prepare('DELETE FROM productos WHERE id = ?').run(respuesta.locals.productoId);
-  if (!resultado.changes) return respuesta.status(404).json({ error: 'Producto no encontrado' });
+app.delete('/productos/:productoId', async (solicitud, respuesta) => {
+  const { productoId } = respuesta.locals;
+  const eliminado = productosAws ? await productosAws.eliminar(productoId) :
+    base.prepare('DELETE FROM productos WHERE id = ?').run(productoId).changes;
+  if (!eliminado) return respuesta.status(404).json({ error: 'Producto no encontrado' });
   respuesta.status(204).end();
 });
 

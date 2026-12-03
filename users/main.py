@@ -6,10 +6,24 @@ from pathlib import Path
 from secrets import token_bytes
 
 from fastapi import FastAPI, HTTPException, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from dynamo import UsuariosDynamo
+
+
+tabla_aws = os.getenv('DYNAMODB_TABLE')
+usuarios_aws = UsuariosDynamo(tabla_aws) if tabla_aws else None
 ruta_base = Path(os.getenv("DB_PATH", "users.db"))
 app = FastAPI(title="Users API")
+
+
+@app.exception_handler(RequestValidationError)
+async def error_validacion(_solicitud, error):
+    detalles = [{"loc": dato["loc"], "msg": dato["msg"], "type": dato["type"]}
+                for dato in error.errors()]
+    return JSONResponse(status_code=422, content={"detail": detalles})
 
 
 @contextmanager
@@ -24,15 +38,16 @@ def conectar():
         conexion.close()
 
 
-with conectar() as conexion:
-    conexion.execute("""
-        CREATE TABLE IF NOT EXISTS usuarios (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            nombre TEXT NOT NULL,
-            correo TEXT NOT NULL UNIQUE,
-            clave_hash TEXT NOT NULL
-        )
-    """)
+if usuarios_aws is None:
+    with conectar() as conexion:
+        conexion.execute("""
+            CREATE TABLE IF NOT EXISTS usuarios (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                nombre TEXT NOT NULL,
+                correo TEXT NOT NULL UNIQUE,
+                clave_hash TEXT NOT NULL
+            )
+        """)
 
 
 class DatosUsuario(BaseModel):
@@ -64,6 +79,9 @@ def buscar_usuario(conexion, usuario_id):
 
 @app.get("/health")
 def estado():
+    if usuarios_aws:
+        usuarios_aws.salud()
+        return {"estado": "ok"}
     with conectar() as conexion:
         conexion.execute("SELECT 1 FROM usuarios LIMIT 1").fetchone()
     return {"estado": "ok"}
@@ -71,6 +89,8 @@ def estado():
 
 @app.post("/usuarios", status_code=201)
 def registrar(datos: DatosUsuario):
+    if usuarios_aws:
+        return usuarios_aws.guardar(datos.nombre, datos.correo.lower(), proteger_clave(datos.clave))
     try:
         with conectar() as conexion:
             resultado = conexion.execute(
@@ -84,6 +104,8 @@ def registrar(datos: DatosUsuario):
 
 @app.get("/usuarios")
 def listar():
+    if usuarios_aws:
+        return usuarios_aws.listar()
     with conectar() as conexion:
         return [dict(usuario) for usuario in conexion.execute(
             "SELECT id, nombre, correo FROM usuarios ORDER BY id"
@@ -92,12 +114,17 @@ def listar():
 
 @app.get("/usuarios/{usuario_id}")
 def consultar(usuario_id: int):
+    if usuarios_aws:
+        return usuarios_aws.publico(usuarios_aws.buscar(usuario_id))
     with conectar() as conexion:
         return buscar_usuario(conexion, usuario_id)
 
 
 @app.put("/usuarios/{usuario_id}")
 def actualizar(usuario_id: int, datos: DatosUsuario):
+    if usuarios_aws:
+        anterior = usuarios_aws.buscar(usuario_id)
+        return usuarios_aws.guardar(datos.nombre, datos.correo.lower(), proteger_clave(datos.clave), anterior)
     try:
         with conectar() as conexion:
             resultado = conexion.execute(
@@ -113,6 +140,9 @@ def actualizar(usuario_id: int, datos: DatosUsuario):
 
 @app.delete("/usuarios/{usuario_id}", status_code=204)
 def eliminar(usuario_id: int):
+    if usuarios_aws:
+        usuarios_aws.eliminar(usuario_id)
+        return Response(status_code=204)
     with conectar() as conexion:
         resultado = conexion.execute("DELETE FROM usuarios WHERE id = ?", (usuario_id,))
         if resultado.rowcount == 0:

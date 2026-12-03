@@ -1,0 +1,7 @@
+*.db
+*.db-*
+__pycache__/
+.venv/
+node_modules/
+target/
+.env

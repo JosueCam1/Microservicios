@@ -2,7 +2,15 @@
   "name": "products-api",
   "version": "1.0.0",
   "private": true,
-  "scripts": {"start": "node app.js"},
-  "engines": {"node": ">=24"},
-  "dependencies": {"express": "5.1.0"}
+  "scripts": {
+    "start": "node app.js"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "dependencies": {
+    "@aws-sdk/client-dynamodb": "3.848.0",
+    "@aws-sdk/lib-dynamodb": "3.850.0",
+    "express": "5.1.0"
+  }
 }

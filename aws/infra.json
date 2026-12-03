@@ -1,0 +1,1176 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Cuatro microservicios ECS Fargate con tablas DynamoDB independientes",
+  "Parameters": {
+    "VpcId": {
+      "Type": "AWS::EC2::VPC::Id"
+    },
+    "Subnets": {
+      "Type": "List<AWS::EC2::Subnet::Id>"
+    },
+    "DemoCidr": {
+      "Type": "String",
+      "AllowedPattern": "[0-9.]+/32",
+      "Description": "IPv4 del equipo autorizado"
+    },
+    "ActivarServicios": {
+      "Type": "String",
+      "AllowedValues": [
+        "si",
+        "no"
+      ],
+      "Default": "no"
+    },
+    "VersionImagen": {
+      "Type": "String",
+      "Default": "v1",
+      "AllowedPattern": "[A-Za-z0-9_.-]+"
+    },
+    "PruebasCidr": {
+      "Type": "String",
+      "Default": "",
+      "AllowedPattern": "([0-9.]+/32)?",
+      "Description": "IPv4 opcional de CloudShell"
+    }
+  },
+  "Conditions": {
+    "Ejecutar": {
+      "Fn::Equals": [
+        {
+          "Ref": "ActivarServicios"
+        },
+        "si"
+      ]
+    },
+    "PermitirPruebas": {
+      "Fn::Not": [
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "PruebasCidr"
+            },
+            ""
+          ]
+        }
+      ]
+    }
+  },
+  "Resources": {
+    "Cluster": {
+      "Type": "AWS::ECS::Cluster",
+      "Properties": {
+        "ClusterName": {
+          "Ref": "AWS::StackName"
+        }
+      },
+      "Condition": "Ejecutar"
+    },
+    "Red": {
+      "Type": "AWS::EC2::SecurityGroup",
+      "Properties": {
+        "GroupDescription": "Acceso de demostracion desde una sola IP",
+        "VpcId": {
+          "Ref": "VpcId"
+        },
+        "SecurityGroupIngress": [
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 8000,
+            "ToPort": 8000,
+            "CidrIp": {
+              "Ref": "DemoCidr"
+            }
+          },
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 8001,
+            "ToPort": 8001,
+            "CidrIp": {
+              "Ref": "DemoCidr"
+            }
+          },
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 8002,
+            "ToPort": 8002,
+            "CidrIp": {
+              "Ref": "DemoCidr"
+            }
+          },
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 8003,
+            "ToPort": 8003,
+            "CidrIp": {
+              "Ref": "DemoCidr"
+            }
+          },
+          {
+            "Fn::If": [
+              "PermitirPruebas",
+              {
+                "CidrIp": {
+                  "Ref": "PruebasCidr"
+                },
+                "FromPort": 8000,
+                "IpProtocol": "tcp",
+                "ToPort": 8000
+              },
+              {
+                "Ref": "AWS::NoValue"
+              }
+            ]
+          },
+          {
+            "Fn::If": [
+              "PermitirPruebas",
+              {
+                "CidrIp": {
+                  "Ref": "PruebasCidr"
+                },
+                "FromPort": 8001,
+                "IpProtocol": "tcp",
+                "ToPort": 8001
+              },
+              {
+                "Ref": "AWS::NoValue"
+              }
+            ]
+          },
+          {
+            "Fn::If": [
+              "PermitirPruebas",
+              {
+                "CidrIp": {
+                  "Ref": "PruebasCidr"
+                },
+                "FromPort": 8002,
+                "IpProtocol": "tcp",
+                "ToPort": 8002
+              },
+              {
+                "Ref": "AWS::NoValue"
+              }
+            ]
+          },
+          {
+            "Fn::If": [
+              "PermitirPruebas",
+              {
+                "CidrIp": {
+                  "Ref": "PruebasCidr"
+                },
+                "FromPort": 8003,
+                "IpProtocol": "tcp",
+                "ToPort": 8003
+              },
+              {
+                "Ref": "AWS::NoValue"
+              }
+            ]
+          }
+        ]
+      },
+      "Condition": "Ejecutar"
+    },
+    "ClaveAuth": {
+      "Type": "AWS::SecretsManager::Secret",
+      "Properties": {
+        "Description": "Clave de demostracion de Auth",
+        "GenerateSecretString": {
+          "PasswordLength": 32,
+          "ExcludePunctuation": true
+        }
+      },
+      "Condition": "Ejecutar"
+    },
+    "UsersTabla": {
+      "Type": "AWS::DynamoDB::Table",
+      "Properties": {
+        "TableName": {
+          "Fn::Sub": "${AWS::StackName}-users"
+        },
+        "BillingMode": "PAY_PER_REQUEST",
+        "AttributeDefinitions": [
+          {
+            "AttributeName": "pk",
+            "AttributeType": "S"
+          }
+        ],
+        "KeySchema": [
+          {
+            "AttributeName": "pk",
+            "KeyType": "HASH"
+          }
+        ]
+      }
+    },
+    "UsersEcr": {
+      "Type": "AWS::ECR::Repository",
+      "Properties": {
+        "RepositoryName": {
+          "Fn::Sub": "${AWS::StackName}/users"
+        },
+        "ImageTagMutability": "IMMUTABLE",
+        "EmptyOnDelete": true
+      }
+    },
+    "UsersLogs": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {
+        "LogGroupName": {
+          "Fn::Sub": "/ecs/${AWS::StackName}/users"
+        },
+        "RetentionInDays": 7
+      },
+      "Condition": "Ejecutar"
+    },
+    "UsersRol": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "ecs-tasks.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole",
+              "Condition": {
+                "StringEquals": {
+                  "aws:SourceAccount": {
+                    "Ref": "AWS::AccountId"
+                  }
+                },
+                "ArnLike": {
+                  "aws:SourceArn": {
+                    "Fn::Sub": "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:*"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "TablaPropia",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "dynamodb:GetItem",
+                    "dynamodb:Scan",
+                    "dynamodb:UpdateItem",
+                    "dynamodb:PutItem",
+                    "dynamodb:DeleteItem"
+                  ],
+                  "Resource": {
+                    "Fn::GetAtt": [
+                      "UsersTabla",
+                      "Arn"
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "Condition": "Ejecutar"
+    },
+    "Ejecucion": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "ecs-tasks.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole",
+              "Condition": {
+                "StringEquals": {
+                  "aws:SourceAccount": {
+                    "Ref": "AWS::AccountId"
+                  }
+                },
+                "ArnLike": {
+                  "aws:SourceArn": {
+                    "Fn::Sub": "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:*"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "ManagedPolicyArns": [
+          {
+            "Fn::Sub": "arn:${AWS::Partition}:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
+          }
+        ]
+      },
+      "Condition": "Ejecutar"
+    },
+    "UsersTarea": {
+      "Type": "AWS::ECS::TaskDefinition",
+      "Properties": {
+        "Family": {
+          "Fn::Sub": "${AWS::StackName}-users"
+        },
+        "RequiresCompatibilities": [
+          "FARGATE"
+        ],
+        "NetworkMode": "awsvpc",
+        "Cpu": "256",
+        "Memory": "512",
+        "RuntimePlatform": {
+          "OperatingSystemFamily": "LINUX",
+          "CpuArchitecture": "X86_64"
+        },
+        "ExecutionRoleArn": {
+          "Fn::GetAtt": [
+            "Ejecucion",
+            "Arn"
+          ]
+        },
+        "TaskRoleArn": {
+          "Fn::GetAtt": [
+            "UsersRol",
+            "Arn"
+          ]
+        },
+        "ContainerDefinitions": [
+          {
+            "Name": "users",
+            "Image": {
+              "Fn::Sub": [
+                "${Repo}:${VersionImagen}",
+                {
+                  "Repo": {
+                    "Fn::GetAtt": [
+                      "UsersEcr",
+                      "RepositoryUri"
+                    ]
+                  }
+                }
+              ]
+            },
+            "Essential": true,
+            "PortMappings": [
+              {
+                "ContainerPort": 8000,
+                "Protocol": "tcp"
+              }
+            ],
+            "Environment": [
+              {
+                "Name": "DYNAMODB_TABLE",
+                "Value": {
+                  "Ref": "UsersTabla"
+                }
+              },
+              {
+                "Name": "AWS_REGION",
+                "Value": {
+                  "Ref": "AWS::Region"
+                }
+              }
+            ],
+            "LogConfiguration": {
+              "LogDriver": "awslogs",
+              "Options": {
+                "awslogs-group": {
+                  "Ref": "UsersLogs"
+                },
+                "awslogs-region": {
+                  "Ref": "AWS::Region"
+                },
+                "awslogs-stream-prefix": "api"
+              }
+            }
+          }
+        ]
+      },
+      "Condition": "Ejecutar"
+    },
+    "UsersServicio": {
+      "Type": "AWS::ECS::Service",
+      "Properties": {
+        "Cluster": {
+          "Ref": "Cluster"
+        },
+        "ServiceName": "users",
+        "LaunchType": "FARGATE",
+        "DesiredCount": 1,
+        "TaskDefinition": {
+          "Ref": "UsersTarea"
+        },
+        "PlatformVersion": "LATEST",
+        "DeploymentConfiguration": {
+          "DeploymentCircuitBreaker": {
+            "Enable": true,
+            "Rollback": true
+          }
+        },
+        "NetworkConfiguration": {
+          "AwsvpcConfiguration": {
+            "AssignPublicIp": "ENABLED",
+            "Subnets": {
+              "Ref": "Subnets"
+            },
+            "SecurityGroups": [
+              {
+                "Ref": "Red"
+              }
+            ]
+          }
+        }
+      },
+      "Condition": "Ejecutar"
+    },
+    "AuthTabla": {
+      "Type": "AWS::DynamoDB::Table",
+      "Properties": {
+        "TableName": {
+          "Fn::Sub": "${AWS::StackName}-auth"
+        },
+        "BillingMode": "PAY_PER_REQUEST",
+        "AttributeDefinitions": [
+          {
+            "AttributeName": "pk",
+            "AttributeType": "S"
+          }
+        ],
+        "KeySchema": [
+          {
+            "AttributeName": "pk",
+            "KeyType": "HASH"
+          }
+        ]
+      }
+    },
+    "AuthEcr": {
+      "Type": "AWS::ECR::Repository",
+      "Properties": {
+        "RepositoryName": {
+          "Fn::Sub": "${AWS::StackName}/auth"
+        },
+        "ImageTagMutability": "IMMUTABLE",
+        "EmptyOnDelete": true
+      }
+    },
+    "AuthLogs": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {
+        "LogGroupName": {
+          "Fn::Sub": "/ecs/${AWS::StackName}/auth"
+        },
+        "RetentionInDays": 7
+      },
+      "Condition": "Ejecutar"
+    },
+    "AuthRol": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "ecs-tasks.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole",
+              "Condition": {
+                "StringEquals": {
+                  "aws:SourceAccount": {
+                    "Ref": "AWS::AccountId"
+                  }
+                },
+                "ArnLike": {
+                  "aws:SourceArn": {
+                    "Fn::Sub": "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:*"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "TablaPropia",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "dynamodb:GetItem",
+                    "dynamodb:PutItem"
+                  ],
+                  "Resource": {
+                    "Fn::GetAtt": [
+                      "AuthTabla",
+                      "Arn"
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "Condition": "Ejecutar"
+    },
+    "EjecucionAuth": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "ecs-tasks.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole",
+              "Condition": {
+                "StringEquals": {
+                  "aws:SourceAccount": {
+                    "Ref": "AWS::AccountId"
+                  }
+                },
+                "ArnLike": {
+                  "aws:SourceArn": {
+                    "Fn::Sub": "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:*"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "ManagedPolicyArns": [
+          {
+            "Fn::Sub": "arn:${AWS::Partition}:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
+          }
+        ],
+        "Policies": [
+          {
+            "PolicyName": "LeerClaveAuth",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": "secretsmanager:GetSecretValue",
+                  "Resource": {
+                    "Ref": "ClaveAuth"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "Condition": "Ejecutar"
+    },
+    "AuthTarea": {
+      "Type": "AWS::ECS::TaskDefinition",
+      "Properties": {
+        "Family": {
+          "Fn::Sub": "${AWS::StackName}-auth"
+        },
+        "RequiresCompatibilities": [
+          "FARGATE"
+        ],
+        "NetworkMode": "awsvpc",
+        "Cpu": "256",
+        "Memory": "512",
+        "RuntimePlatform": {
+          "OperatingSystemFamily": "LINUX",
+          "CpuArchitecture": "X86_64"
+        },
+        "ExecutionRoleArn": {
+          "Fn::GetAtt": [
+            "EjecucionAuth",
+            "Arn"
+          ]
+        },
+        "TaskRoleArn": {
+          "Fn::GetAtt": [
+            "AuthRol",
+            "Arn"
+          ]
+        },
+        "ContainerDefinitions": [
+          {
+            "Name": "auth",
+            "Image": {
+              "Fn::Sub": [
+                "${Repo}:${VersionImagen}",
+                {
+                  "Repo": {
+                    "Fn::GetAtt": [
+                      "AuthEcr",
+                      "RepositoryUri"
+                    ]
+                  }
+                }
+              ]
+            },
+            "Essential": true,
+            "PortMappings": [
+              {
+                "ContainerPort": 8001,
+                "Protocol": "tcp"
+              }
+            ],
+            "Environment": [
+              {
+                "Name": "DYNAMODB_TABLE",
+                "Value": {
+                  "Ref": "AuthTabla"
+                }
+              },
+              {
+                "Name": "AWS_REGION",
+                "Value": {
+                  "Ref": "AWS::Region"
+                }
+              }
+            ],
+            "LogConfiguration": {
+              "LogDriver": "awslogs",
+              "Options": {
+                "awslogs-group": {
+                  "Ref": "AuthLogs"
+                },
+                "awslogs-region": {
+                  "Ref": "AWS::Region"
+                },
+                "awslogs-stream-prefix": "api"
+              }
+            },
+            "Secrets": [
+              {
+                "Name": "AUTH_PASSWORD",
+                "ValueFrom": {
+                  "Ref": "ClaveAuth"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "Condition": "Ejecutar"
+    },
+    "AuthServicio": {
+      "Type": "AWS::ECS::Service",
+      "Properties": {
+        "Cluster": {
+          "Ref": "Cluster"
+        },
+        "ServiceName": "auth",
+        "LaunchType": "FARGATE",
+        "DesiredCount": 1,
+        "TaskDefinition": {
+          "Ref": "AuthTarea"
+        },
+        "PlatformVersion": "LATEST",
+        "DeploymentConfiguration": {
+          "DeploymentCircuitBreaker": {
+            "Enable": true,
+            "Rollback": true
+          }
+        },
+        "NetworkConfiguration": {
+          "AwsvpcConfiguration": {
+            "AssignPublicIp": "ENABLED",
+            "Subnets": {
+              "Ref": "Subnets"
+            },
+            "SecurityGroups": [
+              {
+                "Ref": "Red"
+              }
+            ]
+          }
+        }
+      },
+      "Condition": "Ejecutar"
+    },
+    "OrdersTabla": {
+      "Type": "AWS::DynamoDB::Table",
+      "Properties": {
+        "TableName": {
+          "Fn::Sub": "${AWS::StackName}-orders"
+        },
+        "BillingMode": "PAY_PER_REQUEST",
+        "AttributeDefinitions": [
+          {
+            "AttributeName": "pk",
+            "AttributeType": "S"
+          }
+        ],
+        "KeySchema": [
+          {
+            "AttributeName": "pk",
+            "KeyType": "HASH"
+          }
+        ]
+      }
+    },
+    "OrdersEcr": {
+      "Type": "AWS::ECR::Repository",
+      "Properties": {
+        "RepositoryName": {
+          "Fn::Sub": "${AWS::StackName}/orders"
+        },
+        "ImageTagMutability": "IMMUTABLE",
+        "EmptyOnDelete": true
+      }
+    },
+    "OrdersLogs": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {
+        "LogGroupName": {
+          "Fn::Sub": "/ecs/${AWS::StackName}/orders"
+        },
+        "RetentionInDays": 7
+      },
+      "Condition": "Ejecutar"
+    },
+    "OrdersRol": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "ecs-tasks.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole",
+              "Condition": {
+                "StringEquals": {
+                  "aws:SourceAccount": {
+                    "Ref": "AWS::AccountId"
+                  }
+                },
+                "ArnLike": {
+                  "aws:SourceArn": {
+                    "Fn::Sub": "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:*"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "TablaPropia",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "dynamodb:GetItem",
+                    "dynamodb:Scan",
+                    "dynamodb:PutItem",
+                    "dynamodb:UpdateItem",
+                    "dynamodb:DeleteItem"
+                  ],
+                  "Resource": {
+                    "Fn::GetAtt": [
+                      "OrdersTabla",
+                      "Arn"
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "Condition": "Ejecutar"
+    },
+    "OrdersTarea": {
+      "Type": "AWS::ECS::TaskDefinition",
+      "Properties": {
+        "Family": {
+          "Fn::Sub": "${AWS::StackName}-orders"
+        },
+        "RequiresCompatibilities": [
+          "FARGATE"
+        ],
+        "NetworkMode": "awsvpc",
+        "Cpu": "256",
+        "Memory": "512",
+        "RuntimePlatform": {
+          "OperatingSystemFamily": "LINUX",
+          "CpuArchitecture": "X86_64"
+        },
+        "ExecutionRoleArn": {
+          "Fn::GetAtt": [
+            "Ejecucion",
+            "Arn"
+          ]
+        },
+        "TaskRoleArn": {
+          "Fn::GetAtt": [
+            "OrdersRol",
+            "Arn"
+          ]
+        },
+        "ContainerDefinitions": [
+          {
+            "Name": "orders",
+            "Image": {
+              "Fn::Sub": [
+                "${Repo}:${VersionImagen}",
+                {
+                  "Repo": {
+                    "Fn::GetAtt": [
+                      "OrdersEcr",
+                      "RepositoryUri"
+                    ]
+                  }
+                }
+              ]
+            },
+            "Essential": true,
+            "PortMappings": [
+              {
+                "ContainerPort": 8002,
+                "Protocol": "tcp"
+              }
+            ],
+            "Environment": [
+              {
+                "Name": "DYNAMODB_TABLE",
+                "Value": {
+                  "Ref": "OrdersTabla"
+                }
+              },
+              {
+                "Name": "AWS_REGION",
+                "Value": {
+                  "Ref": "AWS::Region"
+                }
+              }
+            ],
+            "LogConfiguration": {
+              "LogDriver": "awslogs",
+              "Options": {
+                "awslogs-group": {
+                  "Ref": "OrdersLogs"
+                },
+                "awslogs-region": {
+                  "Ref": "AWS::Region"
+                },
+                "awslogs-stream-prefix": "api"
+              }
+            }
+          }
+        ]
+      },
+      "Condition": "Ejecutar"
+    },
+    "OrdersServicio": {
+      "Type": "AWS::ECS::Service",
+      "Properties": {
+        "Cluster": {
+          "Ref": "Cluster"
+        },
+        "ServiceName": "orders",
+        "LaunchType": "FARGATE",
+        "DesiredCount": 1,
+        "TaskDefinition": {
+          "Ref": "OrdersTarea"
+        },
+        "PlatformVersion": "LATEST",
+        "DeploymentConfiguration": {
+          "DeploymentCircuitBreaker": {
+            "Enable": true,
+            "Rollback": true
+          }
+        },
+        "NetworkConfiguration": {
+          "AwsvpcConfiguration": {
+            "AssignPublicIp": "ENABLED",
+            "Subnets": {
+              "Ref": "Subnets"
+            },
+            "SecurityGroups": [
+              {
+                "Ref": "Red"
+              }
+            ]
+          }
+        }
+      },
+      "Condition": "Ejecutar"
+    },
+    "ProductsTabla": {
+      "Type": "AWS::DynamoDB::Table",
+      "Properties": {
+        "TableName": {
+          "Fn::Sub": "${AWS::StackName}-products"
+        },
+        "BillingMode": "PAY_PER_REQUEST",
+        "AttributeDefinitions": [
+          {
+            "AttributeName": "pk",
+            "AttributeType": "S"
+          }
+        ],
+        "KeySchema": [
+          {
+            "AttributeName": "pk",
+            "KeyType": "HASH"
+          }
+        ]
+      }
+    },
+    "ProductsEcr": {
+      "Type": "AWS::ECR::Repository",
+      "Properties": {
+        "RepositoryName": {
+          "Fn::Sub": "${AWS::StackName}/products"
+        },
+        "ImageTagMutability": "IMMUTABLE",
+        "EmptyOnDelete": true
+      }
+    },
+    "ProductsLogs": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {
+        "LogGroupName": {
+          "Fn::Sub": "/ecs/${AWS::StackName}/products"
+        },
+        "RetentionInDays": 7
+      },
+      "Condition": "Ejecutar"
+    },
+    "ProductsRol": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "ecs-tasks.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole",
+              "Condition": {
+                "StringEquals": {
+                  "aws:SourceAccount": {
+                    "Ref": "AWS::AccountId"
+                  }
+                },
+                "ArnLike": {
+                  "aws:SourceArn": {
+                    "Fn::Sub": "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:*"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "TablaPropia",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "dynamodb:GetItem",
+                    "dynamodb:Scan",
+                    "dynamodb:PutItem",
+                    "dynamodb:UpdateItem",
+                    "dynamodb:DeleteItem"
+                  ],
+                  "Resource": {
+                    "Fn::GetAtt": [
+                      "ProductsTabla",
+                      "Arn"
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "Condition": "Ejecutar"
+    },
+    "ProductsTarea": {
+      "Type": "AWS::ECS::TaskDefinition",
+      "Properties": {
+        "Family": {
+          "Fn::Sub": "${AWS::StackName}-products"
+        },
+        "RequiresCompatibilities": [
+          "FARGATE"
+        ],
+        "NetworkMode": "awsvpc",
+        "Cpu": "256",
+        "Memory": "512",
+        "RuntimePlatform": {
+          "OperatingSystemFamily": "LINUX",
+          "CpuArchitecture": "X86_64"
+        },
+        "ExecutionRoleArn": {
+          "Fn::GetAtt": [
+            "Ejecucion",
+            "Arn"
+          ]
+        },
+        "TaskRoleArn": {
+          "Fn::GetAtt": [
+            "ProductsRol",
+            "Arn"
+          ]
+        },
+        "ContainerDefinitions": [
+          {
+            "Name": "products",
+            "Image": {
+              "Fn::Sub": [
+                "${Repo}:${VersionImagen}",
+                {
+                  "Repo": {
+                    "Fn::GetAtt": [
+                      "ProductsEcr",
+                      "RepositoryUri"
+                    ]
+                  }
+                }
+              ]
+            },
+            "Essential": true,
+            "PortMappings": [
+              {
+                "ContainerPort": 8003,
+                "Protocol": "tcp"
+              }
+            ],
+            "Environment": [
+              {
+                "Name": "DYNAMODB_TABLE",
+                "Value": {
+                  "Ref": "ProductsTabla"
+                }
+              },
+              {
+                "Name": "AWS_REGION",
+                "Value": {
+                  "Ref": "AWS::Region"
+                }
+              }
+            ],
+            "LogConfiguration": {
+              "LogDriver": "awslogs",
+              "Options": {
+                "awslogs-group": {
+                  "Ref": "ProductsLogs"
+                },
+                "awslogs-region": {
+                  "Ref": "AWS::Region"
+                },
+                "awslogs-stream-prefix": "api"
+              }
+            }
+          }
+        ]
+      },
+      "Condition": "Ejecutar"
+    },
+    "ProductsServicio": {
+      "Type": "AWS::ECS::Service",
+      "Properties": {
+        "Cluster": {
+          "Ref": "Cluster"
+        },
+        "ServiceName": "products",
+        "LaunchType": "FARGATE",
+        "DesiredCount": 1,
+        "TaskDefinition": {
+          "Ref": "ProductsTarea"
+        },
+        "PlatformVersion": "LATEST",
+        "DeploymentConfiguration": {
+          "DeploymentCircuitBreaker": {
+            "Enable": true,
+            "Rollback": true
+          }
+        },
+        "NetworkConfiguration": {
+          "AwsvpcConfiguration": {
+            "AssignPublicIp": "ENABLED",
+            "Subnets": {
+              "Ref": "Subnets"
+            },
+            "SecurityGroups": [
+              {
+                "Ref": "Red"
+              }
+            ]
+          }
+        }
+      },
+      "Condition": "Ejecutar"
+    }
+  },
+  "Outputs": {
+    "UsersImagen": {
+      "Value": {
+        "Fn::GetAtt": [
+          "UsersEcr",
+          "RepositoryUri"
+        ]
+      }
+    },
+    "AuthImagen": {
+      "Value": {
+        "Fn::GetAtt": [
+          "AuthEcr",
+          "RepositoryUri"
+        ]
+      }
+    },
+    "OrdersImagen": {
+      "Value": {
+        "Fn::GetAtt": [
+          "OrdersEcr",
+          "RepositoryUri"
+        ]
+      }
+    },
+    "ProductsImagen": {
+      "Value": {
+        "Fn::GetAtt": [
+          "ProductsEcr",
+          "RepositoryUri"
+        ]
+      }
+    },
+    "ClaveAuth": {
+      "Value": {
+        "Ref": "ClaveAuth"
+      },
+      "Condition": "Ejecutar"
+    }
+  }
+}
